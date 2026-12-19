@@ -125,7 +125,19 @@ async function bootstrapDatabase() {
     }
   }
 
-  // Đảm bảo cấu hình hệ thống mặc định có Hotline 0336440523 và đơn giá duy trì tháng
+  // Đảm bảo các cột gói dịch vụ CLB tồn tại trên DB cũ
+  await db.exec(`
+    ALTER TABLE clubs ADD COLUMN IF NOT EXISTS package_id TEXT NOT NULL DEFAULT '';
+    ALTER TABLE clubs ADD COLUMN IF NOT EXISTS package_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE clubs ADD COLUMN IF NOT EXISTS max_students INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE clubs ADD COLUMN IF NOT EXISTS billing_cycle TEXT NOT NULL DEFAULT 'year';
+    ALTER TABLE clubs ADD COLUMN IF NOT EXISTS package_price INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE platform_payments ADD COLUMN IF NOT EXISTS package_id TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_payments ADD COLUMN IF NOT EXISTS package_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_payments ADD COLUMN IF NOT EXISTS billing_cycle TEXT NOT NULL DEFAULT '';
+  `);
+
+  // Đảm bảo cấu hình hệ thống mặc định có Hotline 0336440523 và bảng gói dịch vụ CLB
   const upsertCfg = `
     INSERT OR IGNORE INTO system_config (key, value) VALUES (?, ?)
   `;
@@ -133,6 +145,13 @@ async function bootstrapDatabase() {
   (await db.run(upsertCfg, ['supportZalo', 'https://zalo.me/0336440523']));
   (await db.run(upsertCfg, ['defaultCoachMonthlyFee', '150000']));
   (await db.run(upsertCfg, ['defaultClubMonthlyFee', '300000']));
+  (await db.run(upsertCfg, ['clubPackages', JSON.stringify([
+    { id: 'pkg-lam-quen', name: 'Làm quen', maxStudents: 50, priceK: 499, billingCycle: 'year' },
+    { id: 'pkg-khoi-dong', name: 'Khởi động', maxStudents: 100, priceK: 999, billingCycle: 'year' },
+    { id: 'pkg-tang-toc', name: 'Tăng tốc', maxStudents: 200, priceK: 1999, billingCycle: 'year' },
+    { id: 'pkg-but-pha', name: 'Bứt phá', maxStudents: 300, priceK: 2490, billingCycle: 'year' },
+    { id: 'pkg-chuyen-nghiep', name: 'Chuyên nghiệp', maxStudents: 500, priceK: 2999, billingCycle: 'year' },
+  ])]));
 
   // Seed dữ liệu doanh thu nền tảng ban đầu (nếu bảng platform_payments đang trống)
   const payCount = (await db.get('SELECT COUNT(*) as cnt FROM platform_payments')) as { cnt: number };
@@ -243,6 +262,7 @@ function addMonthsToVnDate(baseVnDate: string | null | undefined, months: number
 }
 
 function daysUntilVnDate(vnDate: string | null | undefined): number {
+  if (String(vnDate || '').trim().toLowerCase() === 'vĩnh viễn') return 99999;
   const parsed = parseVnDate(vnDate);
   if (!parsed) return 365;
   const today = new Date();
@@ -2642,7 +2662,12 @@ app.get('/api/admin/bootstrap', requireAdmin, async (_req, res) => {
       createdAt: c.created_at,
       expiresAt: c.expires_at,
       status: c.status,
-      monthlyFee: Number(c.monthly_fee ?? defaultClubFee),
+      monthlyFee: Number(c.monthly_fee ?? 0),
+      packageId: String(c.package_id || ''),
+      packageName: String(c.package_name || ''),
+      maxStudents: Number(c.max_students || 0),
+      billingCycle: (String(c.billing_cycle || 'year') === 'lifetime' ? 'lifetime' : 'year') as 'year' | 'lifetime',
+      packagePrice: Number(c.package_price || 0),
       studentCount: cnt.cnt,
       coachAccountCount: coachAccCnt.cnt,
       daysRemaining: daysLeft,
@@ -2817,6 +2842,9 @@ app.get('/api/admin/bootstrap', requireAdmin, async (_req, res) => {
     paymentMethod: String(p.payment_method || 'Chuyển khoản'),
     note: String(p.note || ''),
     recordedBy: String(p.recorded_by || 'Admin'),
+    packageId: String(p.package_id || ''),
+    packageName: String(p.package_name || ''),
+    billingCycle: String(p.billing_cycle || ''),
   }));
 
   const curMonth = currentMonthStr();
@@ -2830,32 +2858,49 @@ app.get('/api/admin/bootstrap', requireAdmin, async (_req, res) => {
   const clubRevenue = platformPayments
     .filter((p) => p.targetType === 'club')
     .reduce((s, p) => s + p.amount, 0);
+  const annualPackageRevenue = platformPayments
+    .filter((p) => p.billingCycle === 'year')
+    .reduce((s, p) => s + p.amount, 0);
+  const lifetimePackageRevenue = platformPayments
+    .filter((p) => p.billingCycle === 'lifetime')
+    .reduce((s, p) => s + p.amount, 0);
 
-  const estimatedMonthlyMrr =
-    coachUsers
-      .filter((u) => u.accountStatus === 'active')
-      .reduce((s, u) => s + u.monthlyFee, 0) +
-    clubs
-      .filter((c) => c.status === 'active')
-      .reduce((s, c) => s + c.monthlyFee, 0);
+  const activeAnnualClubs = clubs.filter(
+    (c) => c.status === 'active' && c.billingCycle === 'year' && c.packagePrice > 0
+  );
+  const activeLifetimeClubs = clubs.filter(
+    (c) => c.status === 'active' && c.billingCycle === 'lifetime'
+  );
+  const estimatedAnnualArr = activeAnnualClubs.reduce((s, c) => s + c.packagePrice, 0);
+  const estimatedMonthlyMrr = Math.round(estimatedAnnualArr / 12);
 
   // Biểu đồ doanh thu 6 tháng gần nhất
-  const monthlyChart: { month: string; coachRevenue: number; clubRevenue: number; total: number }[] = [];
+  const monthlyChart: {
+    month: string;
+    annualRevenue: number;
+    lifetimeRevenue: number;
+    coachRevenue: number;
+    clubRevenue: number;
+    total: number;
+  }[] = [];
   for (let i = 5; i >= 0; i--) {
     const dt = new Date(nowDt.getFullYear(), nowDt.getMonth() - i, 1);
     const mStr = `${pad2(dt.getMonth() + 1)}/${dt.getFullYear()}`;
     const mPays = platformPayments.filter((p) => p.billingMonth === mStr);
+    const annRev = mPays.filter((p) => p.billingCycle === 'year').reduce((s, p) => s + p.amount, 0);
+    const lifeRev = mPays.filter((p) => p.billingCycle === 'lifetime').reduce((s, p) => s + p.amount, 0);
     const cRev = mPays.filter((p) => p.targetType === 'coach').reduce((s, p) => s + p.amount, 0);
     const clRev = mPays.filter((p) => p.targetType === 'club').reduce((s, p) => s + p.amount, 0);
     monthlyChart.push({
       month: mStr,
+      annualRevenue: annRev,
+      lifetimeRevenue: lifeRev,
       coachRevenue: cRev,
       clubRevenue: clRev,
-      total: cRev + clRev,
+      total: mPays.reduce((s, p) => s + p.amount, 0),
     });
   }
 
-  const expiringSoonCoaches = coachUsers.filter((u) => u.isExpiringSoon).length;
   const expiringSoonClubs = clubs.filter((c) => c.isExpiringSoon).length;
 
   const revenueSummary = {
@@ -2863,10 +2908,15 @@ app.get('/api/admin/bootstrap', requireAdmin, async (_req, res) => {
     currentMonthRevenue,
     totalRevenue,
     estimatedMonthlyMrr,
+    estimatedAnnualArr,
+    annualPackageRevenue,
+    lifetimePackageRevenue,
+    activeAnnualClubsCount: activeAnnualClubs.length,
+    activeLifetimeClubsCount: activeLifetimeClubs.length,
     coachRevenue,
     clubRevenue,
     transactionCount: platformPayments.length,
-    expiringSoonCount: expiringSoonCoaches + expiringSoonClubs,
+    expiringSoonCount: expiringSoonClubs,
     monthlyChart,
   };
 
@@ -3238,7 +3288,23 @@ app.delete('/api/admin/coaches/accounts/:userId', requireAdmin, async (req: Auth
 
 // ---- QUẢN LÝ TÀI KHOẢN CLB ----
 app.post('/api/admin/clubs', requireAdmin, async (req: AuthedRequest, res) => {
-  const { clubName, ownerName, ownerPhone, city, expiresAt, status, monthlyFee, collectInitialPayment, months } = req.body as {
+  const {
+    clubName,
+    ownerName,
+    ownerPhone,
+    city,
+    expiresAt,
+    status,
+    monthlyFee,
+    collectInitialPayment,
+    months,
+    packageId,
+    packageName,
+    maxStudents,
+    billingCycle,
+    packagePrice,
+    years,
+  } = req.body as {
     clubName: string;
     ownerName: string;
     ownerPhone: string;
@@ -3248,14 +3314,25 @@ app.post('/api/admin/clubs', requireAdmin, async (req: AuthedRequest, res) => {
     monthlyFee?: number;
     collectInitialPayment?: boolean;
     months?: number;
+    packageId?: string;
+    packageName?: string;
+    maxStudents?: number;
+    billingCycle?: 'year' | 'lifetime';
+    packagePrice?: number;
+    years?: number;
   };
 
   const id = `acc-${Date.now()}`;
   const slug = `clb-${Date.now().toString().slice(-6)}`;
   const ownerEmail = `owner.${slug}@clb-karate.vn`;
-  const safeFee = Math.max(0, Number(monthlyFee) || 300000);
-  const safeMonths = Math.max(1, Number(months) || 1);
-  const resolvedExp = expiresAt || addMonthsToVnDate(null, safeMonths);
+  const cycle: 'year' | 'lifetime' = billingCycle === 'lifetime' ? 'lifetime' : 'year';
+  const safePkgPrice = Math.max(0, Number(packagePrice ?? monthlyFee) || 0);
+  const safeYears = Math.max(1, Number(years) || 1);
+  const safeMonths = cycle === 'lifetime' ? 0 : Math.max(1, Number(months) || safeYears * 12);
+  const resolvedExp =
+    cycle === 'lifetime'
+      ? 'Vĩnh viễn'
+      : expiresAt || addMonthsToVnDate(null, safeMonths);
   const defaultFeatures = {
     autoTuition: true,
     zaloReminder: true,
@@ -3270,9 +3347,15 @@ app.post('/api/admin/clubs', requireAdmin, async (req: AuthedRequest, res) => {
       INSERT INTO clubs (
         id, slug, club_name, tagline, owner_name, owner_phone, city, address, email, zalo_link,
         bank_bin, bank_name, bank_account_number, bank_account_holder, transfer_template,
-        reminder_template, absence_notice_template, created_at, expires_at, status, features_json, monthly_fee
-      ) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, '970436', 'Vietcombank', '', ?, 'HP {THANG} {MA_VS}', '', '', ?, ?, ?, ?, ?)
-    `, [id, slug, clubName.trim(), ownerName.trim(), ownerPhone.trim(), city || 'TP. Huế', `Địa chỉ ${city || 'TP. Huế'}`, ownerEmail, `zalo.me/${slug}`, ownerName.toUpperCase(), todayStr(), resolvedExp, status || 'trial', JSON.stringify(defaultFeatures), safeFee]));
+        reminder_template, absence_notice_template, created_at, expires_at, status, features_json,
+        monthly_fee, package_id, package_name, max_students, billing_cycle, package_price
+      ) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, '970436', 'Vietcombank', '', ?, 'HP {THANG} {MA_VS}', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [
+      id, slug, clubName.trim(), ownerName.trim(), ownerPhone.trim(), city || 'TP. Huế',
+      `Địa chỉ ${city || 'TP. Huế'}`, ownerEmail, `zalo.me/${slug}`, ownerName.toUpperCase(),
+      todayStr(), resolvedExp, status || 'trial', JSON.stringify(defaultFeatures),
+      0, packageId || '', packageName || '', Number(maxStudents) || 0, cycle, safePkgPrice,
+    ]));
 
     (await db.run(`
       INSERT INTO users (id, email, password_hash, full_name, role, club_id, created_at)
@@ -3296,15 +3379,22 @@ app.post('/api/admin/clubs', requireAdmin, async (req: AuthedRequest, res) => {
       (await db.run(insMilestone, [`${id}-${m.id}`, id, m.dayOfMonth, m.title, m.description, m.channel, m.enabled ? 1 : 0]));
     }
 
-    if (collectInitialPayment && safeFee > 0) {
-      const amount = safeFee * safeMonths;
+    if (collectInitialPayment && safePkgPrice > 0) {
+      const amount = cycle === 'lifetime' ? safePkgPrice : safePkgPrice * safeYears;
+      const pkgLabel = packageName ? `Gói ${packageName}` : 'Gói CLB';
+      const cycleLabel = cycle === 'lifetime' ? 'Vĩnh viễn' : `${safeYears} năm, hạn ${resolvedExp}`;
       (await db.run(`
         INSERT INTO platform_payments (
           id, paid_at, billing_month, target_type, target_id, target_name,
           club_id, club_name, action_type, months, unit_price, amount,
-          payment_method, note, recorded_by
-        ) VALUES (?, ?, ?, 'club', ?, ?, ?, ?, 'new_account', ?, ?, ?, 'Chuyển khoản', ?, ?)
-      `, [`pay-${Date.now()}`, nowStr(), currentMonthStr(), id, clubName.trim(), id, clubName.trim(), safeMonths, safeFee, amount, `Cấp tài khoản CLB mới (${safeMonths} tháng, hạn ${resolvedExp})`, req.auth!.fullName]));
+          payment_method, note, recorded_by, package_id, package_name, billing_cycle
+        ) VALUES (?, ?, ?, 'club', ?, ?, ?, ?, 'new_account', ?, ?, ?, 'Chuyển khoản', ?, ?, ?, ?, ?)
+      `, [
+        `pay-${Date.now()}`, nowStr(), currentMonthStr(), id, clubName.trim(), id, clubName.trim(),
+        cycle === 'lifetime' ? 0 : safeYears * 12, safePkgPrice, amount,
+        `Cấp tài khoản CLB mới (${pkgLabel} • ${cycleLabel})`, req.auth!.fullName,
+        packageId || '', packageName || '', cycle,
+      ]));
     }
 
     await writeAudit(
@@ -3319,44 +3409,95 @@ res.status(201).json({ id, ownerEmail });
 });
 
 app.post('/api/admin/clubs/:id/renew', requireAdmin, async (req: AuthedRequest, res) => {
-  const { months, amount, monthlyFee, paymentMethod, note } = req.body as {
+  const {
+    months,
+    years,
+    amount,
+    paymentMethod,
+    note,
+    packageId,
+    packageName,
+    maxStudents,
+    billingCycle,
+    packagePrice,
+  } = req.body as {
     months?: number;
+    years?: number;
     amount?: number;
     monthlyFee?: number;
     paymentMethod?: string;
     note?: string;
+    packageId?: string;
+    packageName?: string;
+    maxStudents?: number;
+    billingCycle?: 'year' | 'lifetime';
+    packagePrice?: number;
   };
-  const club = (await db.get('SELECT id, club_name, expires_at, monthly_fee FROM clubs WHERE id = ?', [req.params.id])) as { id: string; club_name: string; expires_at: string; monthly_fee: number } | undefined;
+  const club = (await db.get(
+    'SELECT id, club_name, expires_at, package_id, package_name, max_students, billing_cycle, package_price FROM clubs WHERE id = ?',
+    [req.params.id]
+  )) as {
+    id: string;
+    club_name: string;
+    expires_at: string;
+    package_id: string;
+    package_name: string;
+    max_students: number;
+    billing_cycle: string;
+    package_price: number;
+  } | undefined;
   if (!club) {
     res.status(404).json({ error: 'Không tìm thấy CLB.' });
     return;
   }
 
-  const safeMonths = Math.max(1, Number(months) || 1);
-  const unitPrice = monthlyFee !== undefined ? Math.max(0, Number(monthlyFee)) : Number(club.monthly_fee || 300000);
-  const totalAmount = amount !== undefined ? Math.max(0, Number(amount)) : unitPrice * safeMonths;
-  const nextExp = addMonthsToVnDate(club.expires_at, safeMonths);
+  const nextPkgId = packageId ?? club.package_id ?? '';
+  const nextPkgName = packageName ?? club.package_name ?? '';
+  const nextMaxStudents = maxStudents !== undefined ? Number(maxStudents) : Number(club.max_students || 0);
+  const nextCycle: 'year' | 'lifetime' =
+    (billingCycle ?? club.billing_cycle) === 'lifetime' ? 'lifetime' : 'year';
+  const nextPkgPrice =
+    packagePrice !== undefined ? Math.max(0, Number(packagePrice)) : Number(club.package_price || 0);
+  const safeYears = Math.max(1, Number(years) || Math.round((Number(months) || 12) / 12) || 1);
+  const safeMonths = nextCycle === 'lifetime' ? 0 : safeYears * 12;
+  const totalAmount =
+    amount !== undefined
+      ? Math.max(0, Number(amount))
+      : nextCycle === 'lifetime'
+      ? nextPkgPrice
+      : nextPkgPrice * safeYears;
+  const nextExp =
+    nextCycle === 'lifetime' ? 'Vĩnh viễn' : addMonthsToVnDate(club.expires_at, safeMonths);
 
   await withTransaction(async (db) => {
     (await db.run(`
-      UPDATE clubs SET status = 'active', expires_at = ?, monthly_fee = ? WHERE id = ?
-    `, [nextExp, unitPrice, club.id]));
+      UPDATE clubs
+      SET status = 'active', expires_at = ?, package_id = ?, package_name = ?, max_students = ?, billing_cycle = ?, package_price = ?
+      WHERE id = ?
+    `, [nextExp, nextPkgId, nextPkgName, nextMaxStudents, nextCycle, nextPkgPrice, club.id]));
 
     if (totalAmount > 0) {
+      const pkgLabel = nextPkgName ? `Gói ${nextPkgName}` : 'Gói CLB';
+      const cycleLabel = nextCycle === 'lifetime' ? 'Vĩnh viễn' : `${safeYears} năm (đến ${nextExp})`;
       (await db.run(`
         INSERT INTO platform_payments (
           id, paid_at, billing_month, target_type, target_id, target_name,
           club_id, club_name, action_type, months, unit_price, amount,
-          payment_method, note, recorded_by
-        ) VALUES (?, ?, ?, 'club', ?, ?, ?, ?, 'renewal', ?, ?, ?, ?, ?, ?)
-      `, [`pay-${Date.now()}`, nowStr(), currentMonthStr(), club.id, club.club_name, club.id, club.club_name, safeMonths, unitPrice, totalAmount, paymentMethod || 'Chuyển khoản', (note || '').trim() || `Gia hạn CLB ${safeMonths} tháng (đến ${nextExp})`, req.auth!.fullName]));
+          payment_method, note, recorded_by, package_id, package_name, billing_cycle
+        ) VALUES (?, ?, ?, 'club', ?, ?, ?, ?, 'renewal', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, [
+        `pay-${Date.now()}`, nowStr(), currentMonthStr(), club.id, club.club_name, club.id, club.club_name,
+        safeMonths, nextPkgPrice, totalAmount, paymentMethod || 'Chuyển khoản',
+        (note || '').trim() || `Gia hạn / nâng cấp ${pkgLabel} • ${cycleLabel}`,
+        req.auth!.fullName, nextPkgId, nextPkgName, nextCycle,
+      ]));
     }
 
     await writeAudit(
       req.auth!.fullName,
       'Gia hạn CLB & Thu phí',
       club.club_name,
-      `+${safeMonths} tháng -> hạn mới ${nextExp} • Thu ${totalAmount.toLocaleString('vi-VN')}đ`
+      `${nextPkgName || 'Gói CLB'} (${nextCycle === 'lifetime' ? 'Vĩnh viễn' : `${safeYears} năm`}) -> hạn mới ${nextExp} • Thu ${totalAmount.toLocaleString('vi-VN')}đ`
     );
 res.json({ ok: true, expiresAt: nextExp, amount: totalAmount });
   
@@ -3419,7 +3560,21 @@ app.post('/api/admin/clubs/:id/reset-password', requireAdmin, async (req: Authed
 
 // ---- DOANH THU NỀN TẢNG (Ghi nhận thu thủ công & Xóa phiếu nhập nhầm) ----
 app.post('/api/admin/payments', requireAdmin, async (req: AuthedRequest, res) => {
-  const { targetType, targetName, clubId, clubName, months, unitPrice, amount, paymentMethod, note, billingMonth } = req.body as {
+  const {
+    targetType,
+    targetName,
+    clubId,
+    clubName,
+    months,
+    unitPrice,
+    amount,
+    paymentMethod,
+    note,
+    billingMonth,
+    packageId,
+    packageName,
+    billingCycle,
+  } = req.body as {
     targetType?: 'coach' | 'club';
     targetName?: string;
     clubId?: string;
@@ -3430,6 +3585,9 @@ app.post('/api/admin/payments', requireAdmin, async (req: AuthedRequest, res) =>
     paymentMethod?: string;
     note?: string;
     billingMonth?: string;
+    packageId?: string;
+    packageName?: string;
+    billingCycle?: string;
   };
   if (!targetName?.trim()) {
     res.status(400).json({ error: 'Vui lòng nhập tên đối tượng nộp phí.' });
@@ -3441,15 +3599,20 @@ app.post('/api/admin/payments', requireAdmin, async (req: AuthedRequest, res) =>
     return;
   }
   const id = `pay-${Date.now()}`;
-  const safeMonths = Math.max(1, Number(months) || 1);
-  const safeUnit = Number(unitPrice) || Math.round(safeAmount / safeMonths);
+  const safeMonths = Math.max(0, Number(months) ?? 12);
+  const safeUnit = Number(unitPrice) || safeAmount;
   (await db.run(`
     INSERT INTO platform_payments (
       id, paid_at, billing_month, target_type, target_id, target_name,
       club_id, club_name, action_type, months, unit_price, amount,
-      payment_method, note, recorded_by
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?)
-  `, [id, nowStr(), billingMonth || currentMonthStr(), targetType || 'coach', `manual-${Date.now()}`, targetName.trim(), clubId || null, (clubName || '').trim(), safeMonths, safeUnit, safeAmount, paymentMethod || 'Chuyển khoản', (note || '').trim(), req.auth!.fullName]));
+      payment_method, note, recorded_by, package_id, package_name, billing_cycle
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `, [
+    id, nowStr(), billingMonth || currentMonthStr(), targetType || 'club', `manual-${Date.now()}`,
+    targetName.trim(), clubId || null, (clubName || '').trim(), safeMonths, safeUnit, safeAmount,
+    paymentMethod || 'Chuyển khoản', (note || '').trim(), req.auth!.fullName,
+    packageId || '', packageName || '', billingCycle || 'year',
+  ]));
   await writeAudit(
     req.auth!.fullName,
     'Ghi nhận doanh thu',

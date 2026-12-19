@@ -25,7 +25,12 @@ CREATE TABLE IF NOT EXISTS clubs (
   expires_at TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',
   features_json TEXT NOT NULL,
-  monthly_fee INTEGER NOT NULL DEFAULT 300000
+  monthly_fee INTEGER NOT NULL DEFAULT 0,
+  package_id TEXT NOT NULL DEFAULT '',
+  package_name TEXT NOT NULL DEFAULT '',
+  max_students INTEGER NOT NULL DEFAULT 0,
+  billing_cycle TEXT NOT NULL DEFAULT 'year',
+  package_price INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -319,6 +324,9 @@ CREATE TABLE IF NOT EXISTS platform_payments (
   amount INTEGER NOT NULL DEFAULT 0,
   payment_method TEXT NOT NULL DEFAULT 'Chuyển khoản',
   note TEXT NOT NULL DEFAULT '',
-  recorded_by TEXT NOT NULL DEFAULT 'Admin Vận hành'
+  recorded_by TEXT NOT NULL DEFAULT 'Admin Vận hành',
+  package_id TEXT NOT NULL DEFAULT '',
+  package_name TEXT NOT NULL DEFAULT '',
+  billing_cycle TEXT NOT NULL DEFAULT ''
 );
 

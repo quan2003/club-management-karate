@@ -236,6 +236,14 @@ export interface ClubSettings {
 
 export type TenantStatus = 'trial' | 'active' | 'expired_readonly' | 'locked';
 
+export interface ClubServicePackage {
+  id: string;
+  name: string;
+  maxStudents: number;
+  priceK: number; // Đơn vị: nghìn đồng (VD: 499 = 499.000đ)
+  billingCycle: 'year' | 'lifetime';
+}
+
 export interface ClubAccount {
   id: string;
   slug?: string;
@@ -245,9 +253,14 @@ export interface ClubAccount {
   ownerEmail?: string;
   city: string;
   createdAt: string; // dd/mm/yyyy
-  expiresAt: string; // dd/mm/yyyy
+  expiresAt: string; // dd/mm/yyyy | 'Vĩnh viễn'
   status: TenantStatus;
   monthlyFee?: number;
+  packageId?: string;
+  packageName?: string;
+  maxStudents?: number;
+  billingCycle?: 'year' | 'lifetime';
+  packagePrice?: number;
   studentCount: number;
   coachAccountCount?: number;
   daysRemaining?: number;
@@ -308,6 +321,9 @@ export interface PlatformPayment {
   paymentMethod: string;
   note: string;
   recordedBy: string;
+  packageId?: string;
+  packageName?: string;
+  billingCycle?: 'year' | 'lifetime' | string;
 }
 
 export interface AdminRevenueSummary {
@@ -315,12 +331,19 @@ export interface AdminRevenueSummary {
   currentMonthRevenue: number;
   totalRevenue: number;
   estimatedMonthlyMrr: number;
+  estimatedAnnualArr: number;
+  annualPackageRevenue: number;
+  lifetimePackageRevenue: number;
+  activeAnnualClubsCount: number;
+  activeLifetimeClubsCount: number;
   coachRevenue: number;
   clubRevenue: number;
   transactionCount: number;
   expiringSoonCount: number;
   monthlyChart: {
     month: string;
+    annualRevenue: number;
+    lifetimeRevenue: number;
     coachRevenue: number;
     clubRevenue: number;
     total: number;

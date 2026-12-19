@@ -289,6 +289,7 @@ interface AppStateContextValue {
     acc: Omit<ClubAccount, 'id' | 'createdAt' | 'studentCount' | 'features'> & {
       monthlyFee?: number;
       months?: number;
+      years?: number;
       collectInitialPayment?: boolean;
     }
   ) => Promise<void>;
@@ -296,10 +297,16 @@ interface AppStateContextValue {
     clubId: string,
     payload: {
       months: number;
+      years?: number;
       amount?: number;
       monthlyFee?: number;
       paymentMethod?: string;
       note?: string;
+      packageId?: string;
+      packageName?: string;
+      maxStudents?: number;
+      billingCycle?: 'year' | 'lifetime';
+      packagePrice?: number;
     }
   ) => Promise<{ ok: boolean }>;
   updateClubAccountStatus: (
@@ -366,6 +373,9 @@ interface AppStateContextValue {
     amount: number;
     paymentMethod: string;
     note?: string;
+    packageId?: string;
+    packageName?: string;
+    billingCycle?: string;
   }) => Promise<{ ok: boolean }>;
   adminDeletePayment: (paymentId: string) => Promise<void>;
   saveAdminSystemConfig: (cfg: Record<string, string>) => Promise<void>;
@@ -434,6 +444,11 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     currentMonthRevenue: 0,
     totalRevenue: 0,
     estimatedMonthlyMrr: 0,
+    estimatedAnnualArr: 0,
+    annualPackageRevenue: 0,
+    lifetimePackageRevenue: 0,
+    activeAnnualClubsCount: 0,
+    activeLifetimeClubsCount: 0,
     coachRevenue: 0,
     clubRevenue: 0,
     transactionCount: 0,
@@ -1438,6 +1453,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     acc: Omit<ClubAccount, 'id' | 'createdAt' | 'studentCount' | 'features'> & {
       monthlyFee?: number;
       months?: number;
+      years?: number;
       collectInitialPayment?: boolean;
     }
   ) => {
@@ -1460,10 +1476,16 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     clubId: string,
     payload: {
       months: number;
+      years?: number;
       amount?: number;
       monthlyFee?: number;
       paymentMethod?: string;
       note?: string;
+      packageId?: string;
+      packageName?: string;
+      maxStudents?: number;
+      billingCycle?: 'year' | 'lifetime';
+      packagePrice?: number;
     }
   ): Promise<{ ok: boolean }> => {
     try {
@@ -1661,6 +1683,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     amount: number;
     paymentMethod: string;
     note?: string;
+    packageId?: string;
+    packageName?: string;
+    billingCycle?: string;
   }) => {
     try {
       await apiRequest('/api/admin/payments', {

@@ -46,9 +46,29 @@ import type {
   AdminCoachAccount,
   AdminPageId,
   ClubAccount,
+  ClubServicePackage,
   ConsultationLead,
   TenantStatus,
 } from '../../types';
+
+const DEFAULT_CLUB_PACKAGES: ClubServicePackage[] = [
+  { id: 'pkg-lam-quen', name: 'Làm quen', maxStudents: 50, priceK: 499, billingCycle: 'year' },
+  { id: 'pkg-khoi-dong', name: 'Khởi động', maxStudents: 100, priceK: 999, billingCycle: 'year' },
+  { id: 'pkg-tang-toc', name: 'Tăng tốc', maxStudents: 200, priceK: 1999, billingCycle: 'year' },
+  { id: 'pkg-but-pha', name: 'Bứt phá', maxStudents: 300, priceK: 2490, billingCycle: 'year' },
+  { id: 'pkg-chuyen-nghiep', name: 'Chuyên nghiệp', maxStudents: 500, priceK: 2999, billingCycle: 'year' },
+];
+
+function parseClubPackages(raw: string | undefined): ClubServicePackage[] {
+  if (!raw) return DEFAULT_CLUB_PACKAGES;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  } catch {
+    // ignore malformed json
+  }
+  return DEFAULT_CLUB_PACKAGES;
+}
 import { useAppState } from '../../context/AppStateContext';
 import { DashboardShell, type NavItemConfig } from '../../components/layout/DashboardShell';
 import { KpiCard } from '../../components/ui/KpiCard';
@@ -171,13 +191,28 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
   // Renew modal (shared for Coach or Club)
   const [renewTarget, setRenewTarget] = useState<
     | { type: 'coach'; id: string; name: string; sub: string; currentExpiry: string; unitFee: number }
-    | { type: 'club'; id: string; name: string; sub: string; currentExpiry: string; unitFee: number }
+    | {
+        type: 'club';
+        id: string;
+        name: string;
+        sub: string;
+        currentExpiry: string;
+        unitFee: number;
+        packageId?: string;
+        billingCycle?: 'year' | 'lifetime';
+      }
     | null
   >(null);
   const [renewForm, setRenewForm] = useState({
     months: 3,
+    years: 1,
     unitFee: 150000,
     amount: 450000,
+    packageId: DEFAULT_CLUB_PACKAGES[0].id,
+    packageName: DEFAULT_CLUB_PACKAGES[0].name,
+    maxStudents: DEFAULT_CLUB_PACKAGES[0].maxStudents,
+    billingCycle: DEFAULT_CLUB_PACKAGES[0].billingCycle as 'year' | 'lifetime',
+    packagePrice: DEFAULT_CLUB_PACKAGES[0].priceK * 1000,
     paymentMethod: 'Chuyển khoản',
     note: '',
   });
@@ -191,20 +226,24 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
     city: 'TP. Huế',
     expiresAt: '31/03/2027',
     status: 'active' as TenantStatus,
-    monthlyFee: defaultClubFee,
-    months: 3,
+    packageId: DEFAULT_CLUB_PACKAGES[0].id,
+    years: 1,
     collectInitialPayment: true,
   });
 
   // Manual Payment Modal (Revenue page)
-  const [paymentFilter, setPaymentFilter] = useState<'all' | 'coach' | 'club'>('all');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | 'year' | 'lifetime'>('all');
   const [manualPayOpen, setManualPayOpen] = useState(false);
   const [manualPayForm, setManualPayForm] = useState({
-    targetType: 'coach' as 'coach' | 'club',
+    targetType: 'club' as 'coach' | 'club',
     targetName: '',
+    clubId: '',
     clubName: '',
-    months: 1,
-    amount: 150000,
+    packageId: DEFAULT_CLUB_PACKAGES[0].id,
+    packageName: DEFAULT_CLUB_PACKAGES[0].name,
+    billingCycle: DEFAULT_CLUB_PACKAGES[0].billingCycle as 'year' | 'lifetime',
+    months: 12,
+    amount: DEFAULT_CLUB_PACKAGES[0].priceK * 1000,
     paymentMethod: 'Chuyển khoản',
     note: '',
   });
@@ -229,6 +268,15 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
   React.useEffect(() => {
     setSysConfig(adminSystemConfig);
   }, [adminSystemConfig]);
+
+  const clubPackages = useMemo(
+    () => parseClubPackages(sysConfig.clubPackages || adminSystemConfig.clubPackages),
+    [sysConfig.clubPackages, adminSystemConfig.clubPackages]
+  );
+
+  const updateClubPackages = (next: ClubServicePackage[]) => {
+    setSysConfig((p) => ({ ...p, clubPackages: JSON.stringify(next) }));
+  };
 
   const expiringCoaches = useMemo(
     () => adminCoachAccounts.filter((c) => c.isExpiringSoon || c.accountStatus === 'expired'),
@@ -284,7 +332,7 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
     },
     revenue: {
       title: 'Thống kê doanh thu & Lịch sử thu phí',
-      subtitle: 'Tổng hợp doanh thu cấp/gia hạn tài khoản HLV và CLB theo tháng, dự thu định kỳ và xuất báo cáo.',
+      subtitle: 'Tổng hợp doanh thu theo bảng gói dịch vụ CLB (theo số lượng võ sinh & Năm / Vĩnh viễn).',
     },
     contacts: {
       title: `Thống kê liên hệ & Tư vấn (${HOTLINE_DISPLAY})`,
@@ -337,9 +385,11 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
 
   const filteredPayments = useMemo(
     () =>
-      platformPayments.filter((p) =>
-        paymentFilter === 'all' ? true : p.targetType === paymentFilter
-      ),
+      platformPayments.filter((p) => {
+        if (paymentFilter === 'all') return true;
+        if (paymentFilter === 'lifetime') return p.billingCycle === 'lifetime';
+        return p.billingCycle === 'year' || (!p.billingCycle && p.targetType === 'club');
+      }),
     [platformPayments, paymentFilter]
   );
 
@@ -403,32 +453,72 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
   const openRenewModal = (
     target:
       | { type: 'coach'; id: string; name: string; sub: string; currentExpiry: string; unitFee: number }
-      | { type: 'club'; id: string; name: string; sub: string; currentExpiry: string; unitFee: number }
+      | {
+          type: 'club';
+          id: string;
+          name: string;
+          sub: string;
+          currentExpiry: string;
+          unitFee: number;
+          packageId?: string;
+          billingCycle?: 'year' | 'lifetime';
+        }
   ) => {
     setRenewTarget(target);
-    setRenewForm({
-      months: 3,
-      unitFee: target.unitFee,
-      amount: target.unitFee * 3,
-      paymentMethod: 'Chuyển khoản',
-      note: '',
-    });
+    if (target.type === 'club') {
+      const matchedPkg =
+        clubPackages.find((p) => p.id === target.packageId) || clubPackages[0] || DEFAULT_CLUB_PACKAGES[0];
+      const pkgPrice = matchedPkg.priceK * 1000;
+      setRenewForm({
+        months: matchedPkg.billingCycle === 'lifetime' ? 0 : 12,
+        years: 1,
+        unitFee: pkgPrice,
+        amount: pkgPrice,
+        packageId: matchedPkg.id,
+        packageName: matchedPkg.name,
+        maxStudents: matchedPkg.maxStudents,
+        billingCycle: matchedPkg.billingCycle,
+        packagePrice: pkgPrice,
+        paymentMethod: 'Chuyển khoản',
+        note: '',
+      });
+    } else {
+      setRenewForm((prev) => ({
+        ...prev,
+        months: 3,
+        years: 1,
+        unitFee: target.unitFee,
+        amount: target.unitFee * 3,
+        paymentMethod: 'Chuyển khoản',
+        note: '',
+      }));
+    }
   };
 
   const handleConfirmRenew = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!renewTarget) return;
-    const payload = {
-      months: Number(renewForm.months) || 1,
-      monthlyFee: Number(renewForm.unitFee) || 0,
-      amount: Number(renewForm.amount) || 0,
-      paymentMethod: renewForm.paymentMethod,
-      note: renewForm.note,
-    };
     const res =
       renewTarget.type === 'coach'
-        ? await adminRenewCoachAccount(renewTarget.id, payload)
-        : await adminRenewClub(renewTarget.id, payload);
+        ? await adminRenewCoachAccount(renewTarget.id, {
+            months: Number(renewForm.months) || 1,
+            monthlyFee: Number(renewForm.unitFee) || 0,
+            amount: Number(renewForm.amount) || 0,
+            paymentMethod: renewForm.paymentMethod,
+            note: renewForm.note,
+          })
+        : await adminRenewClub(renewTarget.id, {
+            months: renewForm.billingCycle === 'lifetime' ? 0 : (Number(renewForm.years) || 1) * 12,
+            years: Number(renewForm.years) || 1,
+            amount: Number(renewForm.amount) || 0,
+            paymentMethod: renewForm.paymentMethod,
+            note: renewForm.note,
+            packageId: renewForm.packageId,
+            packageName: renewForm.packageName,
+            maxStudents: renewForm.maxStudents,
+            billingCycle: renewForm.billingCycle,
+            packagePrice: renewForm.packagePrice,
+          });
     if (res.ok) {
       setRenewTarget(null);
     }
@@ -437,15 +527,24 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
   const handleCreateClub = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newClub.clubName.trim() || !newClub.ownerName.trim()) return;
+    const selectedPkg =
+      clubPackages.find((p) => p.id === newClub.packageId) || clubPackages[0] || DEFAULT_CLUB_PACKAGES[0];
+    const pkgPrice = selectedPkg.priceK * 1000;
+    const years = selectedPkg.billingCycle === 'lifetime' ? 1 : Math.max(1, Number(newClub.years) || 1);
     await addClubAccount({
       clubName: newClub.clubName.trim(),
       ownerName: newClub.ownerName.trim(),
       ownerPhone: newClub.ownerPhone.trim() || '0905 000 111',
       city: newClub.city,
-      expiresAt: newClub.expiresAt,
+      expiresAt: selectedPkg.billingCycle === 'lifetime' ? 'Vĩnh viễn' : '',
       status: newClub.status,
-      monthlyFee: Number(newClub.monthlyFee) || defaultClubFee,
-      months: Number(newClub.months) || 1,
+      packageId: selectedPkg.id,
+      packageName: selectedPkg.name,
+      maxStudents: selectedPkg.maxStudents,
+      billingCycle: selectedPkg.billingCycle,
+      packagePrice: pkgPrice,
+      years,
+      months: selectedPkg.billingCycle === 'lifetime' ? 0 : years * 12,
       collectInitialPayment: newClub.collectInitialPayment,
     });
     setNewClub({
@@ -455,8 +554,8 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
       city: 'TP. Huế',
       expiresAt: '31/03/2027',
       status: 'active',
-      monthlyFee: defaultClubFee,
-      months: 3,
+      packageId: clubPackages[0]?.id || DEFAULT_CLUB_PACKAGES[0].id,
+      years: 1,
       collectInitialPayment: true,
     });
     setCreateClubOpen(false);
@@ -470,8 +569,8 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
       city: lead.city || 'TP. Huế',
       expiresAt: '31/03/2027',
       status: 'active',
-      monthlyFee: defaultClubFee,
-      months: 3,
+      packageId: clubPackages[0]?.id || DEFAULT_CLUB_PACKAGES[0].id,
+      years: 1,
       collectInitialPayment: true,
     });
     setCreateClubOpen(true);
@@ -597,7 +696,7 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
             <KpiCard
               title="Doanh thu tháng này"
               value={formatVnd(adminRevenueSummary.currentMonthRevenue)}
-              subtitle={`Tháng ${adminRevenueSummary.currentMonth} • MRR dự kiến ${formatVnd(adminRevenueSummary.estimatedMonthlyMrr)}`}
+              subtitle={`Tháng ${adminRevenueSummary.currentMonth} • Dự thu gói năm ${formatVnd(adminRevenueSummary.estimatedAnnualArr)}/năm`}
               trend={`Tổng ${formatVnd(adminRevenueSummary.totalRevenue)}`}
               trendTone="positive"
               icon={Wallet}
@@ -1094,7 +1193,7 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
                       <th className="px-4 py-3">Câu lạc bộ</th>
                       <th className="px-4 py-3">Chủ nhiệm / SĐT</th>
                       <th className="px-4 py-3 text-center">VS / TK HLV</th>
-                      <th className="px-4 py-3 text-right">Phí / tháng</th>
+                      <th className="px-4 py-3 text-right">Gói dịch vụ</th>
                       <th className="px-4 py-3">Hạn dùng</th>
                       <th className="px-4 py-3">Trạng thái</th>
                       <th className="px-4 py-3 text-right">Thao tác</th>
@@ -1126,8 +1225,20 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
                             {acc.coachAccountCount ?? 0} HLV
                           </button>
                         </td>
-                        <td className="px-4 py-3 text-right font-bold text-[#0F172A] tabular-nums">
-                          {formatVnd(acc.monthlyFee ?? defaultClubFee)}
+                        <td className="px-4 py-3 text-right tabular-nums">
+                          {acc.packageName ? (
+                            <div>
+                              <div className="font-bold text-[#0F172A]">
+                                {acc.packageName} ({acc.maxStudents || 0} VS)
+                              </div>
+                              <div className="text-[11px] text-[#15803D] font-semibold">
+                                {formatVnd(acc.packagePrice || 0)}
+                                {acc.billingCycle === 'lifetime' ? ' • Vĩnh viễn' : ' / năm'}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-[#94A3B8]">Chưa gắn gói</span>
+                          )}
                         </td>
                         <td className="px-4 py-3 tabular-nums font-medium text-[#334155]">
                           {acc.expiresAt}
@@ -1146,7 +1257,9 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
                                   name: acc.clubName,
                                   sub: `${acc.ownerName} • ${acc.ownerPhone}`,
                                   currentExpiry: acc.expiresAt,
-                                  unitFee: acc.monthlyFee ?? defaultClubFee,
+                                  unitFee: acc.packagePrice || 0,
+                                  packageId: acc.packageId,
+                                  billingCycle: acc.billingCycle,
                                 })
                               }
                               className="inline-flex items-center gap-1 rounded-md bg-[#DCFCE7] px-2 py-1 text-[11px] font-semibold text-[#15803D] hover:bg-[#BBF7D0]"
@@ -1211,13 +1324,13 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
             <KpiCard
               title="Tổng doanh thu lũy kế"
               value={formatVnd(adminRevenueSummary.totalRevenue)}
-              subtitle={`HLV: ${formatVnd(adminRevenueSummary.coachRevenue)} • CLB: ${formatVnd(adminRevenueSummary.clubRevenue)}`}
+              subtitle={`Gói Năm: ${formatVnd(adminRevenueSummary.annualPackageRevenue)} • Vĩnh viễn: ${formatVnd(adminRevenueSummary.lifetimePackageRevenue)}`}
               icon={TrendingUp}
             />
             <KpiCard
-              title="Dự kiến hàng tháng (MRR)"
-              value={formatVnd(adminRevenueSummary.estimatedMonthlyMrr)}
-              subtitle="Tính trên các TK CLB & HLV đang hoạt động"
+              title="Dự kiến định kỳ (Năm)"
+              value={formatVnd(adminRevenueSummary.estimatedAnnualArr)}
+              subtitle={`Tính trên ${adminRevenueSummary.activeAnnualClubsCount} CLB gói Năm (${adminRevenueSummary.activeLifetimeClubsCount} Vĩnh viễn)`}
               icon={BarChart3}
             />
             <KpiCard
@@ -1237,7 +1350,7 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
                   Biểu đồ doanh thu 6 tháng gần nhất
                 </h2>
                 <p className="text-xs text-[#64748B]">
-                  Phân tách nguồn thu từ Tài khoản HLV và Tài khoản CLB
+                  Phân tách nguồn thu theo Gói Năm và Gói Vĩnh viễn từ bảng gói dịch vụ CLB
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1290,8 +1403,8 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
                     contentStyle={{ borderRadius: 10, fontSize: 12 }}
                   />
                   <Legend wrapperStyle={{ fontSize: 11 }} />
-                  <Bar dataKey="coachRevenue" name="Tài khoản HLV" fill="#1D4ED8" radius={[6, 6, 0, 0]} />
-                  <Bar dataKey="clubRevenue" name="Tài khoản CLB" fill="#16A34A" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="annualRevenue" name="Gói Năm" fill="#1D4ED8" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="lifetimeRevenue" name="Gói Vĩnh viễn" fill="#16A34A" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -1306,8 +1419,8 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
                 {(
                   [
                     ['all', 'Tất cả'],
-                    ['coach', 'TK HLV'],
-                    ['club', 'TK CLB'],
+                    ['year', 'Gói Năm'],
+                    ['lifetime', 'Vĩnh viễn'],
                   ] as const
                 ).map(([k, lbl]) => (
                   <button
@@ -1350,12 +1463,16 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
                         <td className="px-4 py-3">
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              p.targetType === 'coach'
-                                ? 'bg-[#DBEAFE] text-[#1D4ED8]'
-                                : 'bg-[#DCFCE7] text-[#15803D]'
+                              p.billingCycle === 'lifetime'
+                                ? 'bg-[#DCFCE7] text-[#15803D]'
+                                : 'bg-[#DBEAFE] text-[#1D4ED8]'
                             }`}
                           >
-                            {p.targetType === 'coach' ? 'TK HLV' : 'TK CLB'}
+                            {p.packageName
+                              ? `${p.packageName} (${p.billingCycle === 'lifetime' ? 'Vĩnh viễn' : 'Năm'})`
+                              : p.targetType === 'coach'
+                              ? 'TK HLV'
+                              : 'TK CLB'}
                           </span>
                         </td>
                         <td className="px-4 py-3">
@@ -1365,7 +1482,11 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
                           )}
                         </td>
                         <td className="px-4 py-3 text-center font-medium text-[#334155]">
-                          {p.months} tháng
+                          {p.billingCycle === 'lifetime'
+                            ? 'Vĩnh viễn'
+                            : p.months >= 12
+                            ? `${Math.round(p.months / 12)} năm`
+                            : `${p.months} tháng`}
                         </td>
                         <td className="px-4 py-3 text-right font-extrabold text-[#15803D] tabular-nums">
                           +{formatVnd(p.amount)}
@@ -1786,19 +1907,6 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#334155] mb-1">
-                Đơn giá mặc định TK CLB / tháng (VNĐ)
-              </label>
-              <input
-                type="number"
-                value={sysConfig.defaultClubMonthlyFee || '300000'}
-                onChange={(e) =>
-                  setSysConfig((p) => ({ ...p, defaultClubMonthlyFee: e.target.value }))
-                }
-                className="saas-input w-full px-3 py-2 font-semibold"
-              />
-            </div>
-            <div>
               <label className="block font-semibold text-[#334155] mb-1">Zalo OA ID</label>
               <input
                 type="text"
@@ -1852,6 +1960,115 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
               }
               className="saas-input w-full px-3 py-2"
             />
+          </div>
+
+          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F172A]">
+                  Bảng gói dịch vụ CLB (theo số lượng võ sinh & Năm / Vĩnh viễn)
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  Dùng làm chuẩn khi gia hạn / nâng cấp gói cho các CLB và báo cáo doanh thu.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  updateClubPackages([
+                    ...clubPackages,
+                    {
+                      id: `pkg-${Date.now()}`,
+                      name: 'Gói mới',
+                      maxStudents: 100,
+                      priceK: 999,
+                      billingCycle: 'year',
+                    },
+                  ])
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#1D4ED8] bg-white px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] hover:bg-[#EFF6FF]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Thêm gói CLB
+              </button>
+            </div>
+            <div className="space-y-2">
+              {clubPackages.map((pkg, idx) => (
+                <div
+                  key={pkg.id}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-xl border border-[#E2E8F0] bg-white p-2.5"
+                >
+                  <input
+                    type="text"
+                    value={pkg.name}
+                    onChange={(e) => {
+                      const next = [...clubPackages];
+                      next[idx] = { ...pkg, name: e.target.value };
+                      updateClubPackages(next);
+                    }}
+                    placeholder="Tên gói"
+                    className="saas-input sm:col-span-3 px-2.5 py-1.5 font-semibold"
+                  />
+                  <div className="sm:col-span-3 flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      value={pkg.maxStudents}
+                      onChange={(e) => {
+                        const next = [...clubPackages];
+                        next[idx] = { ...pkg, maxStudents: Number(e.target.value) || 0 };
+                        updateClubPackages(next);
+                      }}
+                      className="saas-input w-full px-2.5 py-1.5 font-semibold tabular-nums"
+                    />
+                    <span className="shrink-0 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1.5 text-[11px] text-[#475569]">
+                      võ sinh
+                    </span>
+                  </div>
+                  <div className="sm:col-span-3 flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      value={pkg.priceK}
+                      onChange={(e) => {
+                        const next = [...clubPackages];
+                        next[idx] = { ...pkg, priceK: Number(e.target.value) || 0 };
+                        updateClubPackages(next);
+                      }}
+                      className="saas-input w-full px-2.5 py-1.5 font-semibold tabular-nums"
+                    />
+                    <span className="shrink-0 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1.5 text-[11px] text-[#475569]">
+                      .000đ
+                    </span>
+                  </div>
+                  <select
+                    value={pkg.billingCycle}
+                    onChange={(e) => {
+                      const next = [...clubPackages];
+                      next[idx] = {
+                        ...pkg,
+                        billingCycle: e.target.value === 'lifetime' ? 'lifetime' : 'year',
+                      };
+                      updateClubPackages(next);
+                    }}
+                    className="saas-input sm:col-span-2 px-2 py-1.5 font-medium"
+                  >
+                    <option value="year">/ năm</option>
+                    <option value="lifetime">Vĩnh viễn</option>
+                  </select>
+                  <div className="sm:col-span-1 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => updateClubPackages(clubPackages.filter((_, i) => i !== idx))}
+                      className="rounded-lg border border-[#FECACA] p-1.5 text-[#DC2626] hover:bg-[#FEF2F2]"
+                      title="Xóa gói"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
 
           <button
@@ -2231,58 +2448,164 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
       >
         {renewTarget && (
           <form onSubmit={handleConfirmRenew} className="space-y-4 text-xs">
-            <div className="grid grid-cols-4 gap-2">
-              {[1, 3, 6, 12].map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() =>
-                    setRenewForm((p) => ({ ...p, months: m, amount: p.unitFee * m }))
-                  }
-                  className={`rounded-lg border py-2 text-center font-bold ${
-                    renewForm.months === m
-                      ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
-                      : 'border-[#E2E8F0] text-[#334155]'
-                  }`}
-                >
-                  +{m} tháng
-                </button>
-              ))}
-            </div>
+            {renewTarget.type === 'club' ? (
+              <>
+                <div>
+                  <label className="block font-semibold text-[#334155] mb-1">
+                    Chọn gói dịch vụ CLB
+                  </label>
+                  <select
+                    value={renewForm.packageId}
+                    onChange={(e) => {
+                      const pkg =
+                        clubPackages.find((p) => p.id === e.target.value) || clubPackages[0];
+                      if (!pkg) return;
+                      const price = pkg.priceK * 1000;
+                      const yrs = pkg.billingCycle === 'lifetime' ? 1 : renewForm.years || 1;
+                      setRenewForm((p) => ({
+                        ...p,
+                        packageId: pkg.id,
+                        packageName: pkg.name,
+                        maxStudents: pkg.maxStudents,
+                        billingCycle: pkg.billingCycle,
+                        packagePrice: price,
+                        unitFee: price,
+                        amount: pkg.billingCycle === 'lifetime' ? price : price * yrs,
+                      }));
+                    }}
+                    className="saas-input w-full px-3 py-2 font-semibold"
+                  >
+                    {clubPackages.map((pkg) => (
+                      <option key={pkg.id} value={pkg.id}>
+                        {pkg.name} ({pkg.maxStudents} võ sinh) — {formatVnd(pkg.priceK * 1000)}
+                        {pkg.billingCycle === 'lifetime' ? ' • Vĩnh viễn' : ' / năm'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold text-[#334155] mb-1">
-                  Đơn giá / tháng (VNĐ)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={10000}
-                  value={renewForm.unitFee}
-                  onChange={(e) => {
-                    const fee = Number(e.target.value) || 0;
-                    setRenewForm((p) => ({ ...p, unitFee: fee, amount: fee * p.months }));
-                  }}
-                  className="saas-input w-full px-3 py-2 font-semibold"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#334155] mb-1">
-                  Thực thu (VNĐ — có thể giảm giá)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={10000}
-                  value={renewForm.amount}
-                  onChange={(e) =>
-                    setRenewForm((p) => ({ ...p, amount: Number(e.target.value) || 0 }))
-                  }
-                  className="saas-input w-full px-3 py-2 font-extrabold text-[#15803D]"
-                />
-              </div>
-            </div>
+                {renewForm.billingCycle === 'year' && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {[1, 2, 3].map((y) => (
+                      <button
+                        key={y}
+                        type="button"
+                        onClick={() =>
+                          setRenewForm((p) => ({
+                            ...p,
+                            years: y,
+                            months: y * 12,
+                            amount: p.packagePrice * y,
+                          }))
+                        }
+                        className={`rounded-lg border py-2 text-center font-bold ${
+                          renewForm.years === y
+                            ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
+                            : 'border-[#E2E8F0] text-[#334155]'
+                        }`}
+                      >
+                        +{y} năm
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#334155] mb-1">
+                      Đơn giá gói (VNĐ)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={10000}
+                      value={renewForm.packagePrice}
+                      onChange={(e) => {
+                        const price = Number(e.target.value) || 0;
+                        const yrs = renewForm.billingCycle === 'lifetime' ? 1 : renewForm.years || 1;
+                        setRenewForm((p) => ({
+                          ...p,
+                          packagePrice: price,
+                          unitFee: price,
+                          amount: renewForm.billingCycle === 'lifetime' ? price : price * yrs,
+                        }));
+                      }}
+                      className="saas-input w-full px-3 py-2 font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#334155] mb-1">
+                      Thực thu (VNĐ — có thể giảm giá)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={10000}
+                      value={renewForm.amount}
+                      onChange={(e) =>
+                        setRenewForm((p) => ({ ...p, amount: Number(e.target.value) || 0 }))
+                      }
+                      className="saas-input w-full px-3 py-2 font-extrabold text-[#15803D]"
+                    />
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="grid grid-cols-4 gap-2">
+                  {[1, 3, 6, 12].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() =>
+                        setRenewForm((p) => ({ ...p, months: m, amount: p.unitFee * m }))
+                      }
+                      className={`rounded-lg border py-2 text-center font-bold ${
+                        renewForm.months === m
+                          ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
+                          : 'border-[#E2E8F0] text-[#334155]'
+                      }`}
+                    >
+                      +{m} tháng
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#334155] mb-1">
+                      Đơn giá / tháng (VNĐ)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={10000}
+                      value={renewForm.unitFee}
+                      onChange={(e) => {
+                        const fee = Number(e.target.value) || 0;
+                        setRenewForm((p) => ({ ...p, unitFee: fee, amount: fee * p.months }));
+                      }}
+                      className="saas-input w-full px-3 py-2 font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#334155] mb-1">
+                      Thực thu (VNĐ — có thể giảm giá)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={10000}
+                      value={renewForm.amount}
+                      onChange={(e) =>
+                        setRenewForm((p) => ({ ...p, amount: Number(e.target.value) || 0 }))
+                      }
+                      className="saas-input w-full px-3 py-2 font-extrabold text-[#15803D]"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -2451,26 +2774,44 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#334155] mb-1">Phí / tháng (VNĐ)</label>
-              <input
-                type="number"
-                value={newClub.monthlyFee}
-                onChange={(e) => setNewClub((p) => ({ ...p, monthlyFee: Number(e.target.value) }))}
+              <label className="block font-semibold text-[#334155] mb-1">Gói dịch vụ CLB</label>
+              <select
+                value={newClub.packageId}
+                onChange={(e) => setNewClub((p) => ({ ...p, packageId: e.target.value }))}
                 className="saas-input w-full px-3 py-2 font-semibold"
-              />
+              >
+                {clubPackages.map((pkg) => (
+                  <option key={pkg.id} value={pkg.id}>
+                    {pkg.name} ({pkg.maxStudents} VS) — {formatVnd(pkg.priceK * 1000)}
+                    {pkg.billingCycle === 'lifetime' ? ' • Vĩnh viễn' : '/năm'}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
-              <label className="block font-semibold text-[#334155] mb-1">Số tháng đầu</label>
-              <select
-                value={newClub.months}
-                onChange={(e) => setNewClub((p) => ({ ...p, months: Number(e.target.value) }))}
-                className="saas-input w-full px-3 py-2"
-              >
-                <option value={1}>1 tháng</option>
-                <option value={3}>3 tháng</option>
-                <option value={6}>6 tháng</option>
-                <option value={12}>12 tháng</option>
-              </select>
+              <label className="block font-semibold text-[#334155] mb-1">Thời hạn</label>
+              {(() => {
+                const selPkg =
+                  clubPackages.find((p) => p.id === newClub.packageId) || clubPackages[0];
+                if (selPkg?.billingCycle === 'lifetime') {
+                  return (
+                    <div className="saas-input w-full px-3 py-2 bg-[#F8FAFC] font-semibold text-[#15803D]">
+                      Vĩnh viễn
+                    </div>
+                  );
+                }
+                return (
+                  <select
+                    value={newClub.years}
+                    onChange={(e) => setNewClub((p) => ({ ...p, years: Number(e.target.value) }))}
+                    className="saas-input w-full px-3 py-2"
+                  >
+                    <option value={1}>1 năm</option>
+                    <option value={2}>2 năm</option>
+                    <option value={3}>3 năm</option>
+                  </select>
+                );
+              })()}
             </div>
           </div>
           <div className="flex items-center justify-between rounded-lg bg-[#F8FAFC] p-3">
@@ -2485,7 +2826,16 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
               Ghi nhận doanh thu ngay
             </label>
             <strong className="text-[#15803D]">
-              {formatVnd((Number(newClub.monthlyFee) || 0) * (Number(newClub.months) || 1))}
+              {(() => {
+                const selPkg =
+                  clubPackages.find((p) => p.id === newClub.packageId) || clubPackages[0];
+                if (!selPkg) return '0đ';
+                const total =
+                  selPkg.billingCycle === 'lifetime'
+                    ? selPkg.priceK * 1000
+                    : selPkg.priceK * 1000 * (Number(newClub.years) || 1);
+                return formatVnd(total);
+              })()}
             </strong>
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -2521,12 +2871,17 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
             const res = await adminRecordPayment(manualPayForm);
             if (res.ok) {
               setManualPayOpen(false);
+              const firstPkg = clubPackages[0] || DEFAULT_CLUB_PACKAGES[0];
               setManualPayForm({
-                targetType: 'coach',
+                targetType: 'club',
                 targetName: '',
+                clubId: '',
                 clubName: '',
-                months: 1,
-                amount: defaultCoachFee,
+                packageId: firstPkg.id,
+                packageName: firstPkg.name,
+                billingCycle: firstPkg.billingCycle,
+                months: firstPkg.billingCycle === 'lifetime' ? 0 : 12,
+                amount: firstPkg.priceK * 1000,
                 paymentMethod: 'Chuyển khoản',
                 note: '',
               });
@@ -2534,44 +2889,66 @@ export const AdminAppContainer: React.FC<AdminAppContainerProps> = ({ onLogout }
           }}
           className="space-y-3.5 text-xs"
         >
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-semibold text-[#334155] mb-1">Loại đối tượng</label>
+              <label className="block font-semibold text-[#334155] mb-1">Gói dịch vụ CLB</label>
               <select
-                value={manualPayForm.targetType}
-                onChange={(e) =>
+                value={manualPayForm.packageId}
+                onChange={(e) => {
+                  const pkg =
+                    clubPackages.find((p) => p.id === e.target.value) || clubPackages[0];
+                  if (!pkg) return;
                   setManualPayForm((p) => ({
                     ...p,
-                    targetType: e.target.value as 'coach' | 'club',
-                  }))
-                }
-                className="saas-input w-full px-3 py-2"
+                    packageId: pkg.id,
+                    packageName: pkg.name,
+                    billingCycle: pkg.billingCycle,
+                    months: pkg.billingCycle === 'lifetime' ? 0 : 12,
+                    amount: pkg.priceK * 1000,
+                  }));
+                }}
+                className="saas-input w-full px-3 py-2 font-semibold"
               >
-                <option value="coach">Tài khoản HLV</option>
-                <option value="club">Tài khoản CLB</option>
+                {clubPackages.map((pkg) => (
+                  <option key={pkg.id} value={pkg.id}>
+                    {pkg.name} ({pkg.maxStudents} VS) — {formatVnd(pkg.priceK * 1000)}
+                    {pkg.billingCycle === 'lifetime' ? ' • Vĩnh viễn' : ' / năm'}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-[#334155] mb-1">Số tháng</label>
-              <input
-                type="number"
-                min={1}
-                value={manualPayForm.months}
-                onChange={(e) =>
-                  setManualPayForm((p) => ({ ...p, months: Number(e.target.value) || 1 }))
-                }
+              <label className="block font-semibold text-[#334155] mb-1">Chọn CLB (nếu có)</label>
+              <select
+                value={manualPayForm.clubId}
+                onChange={(e) => {
+                  const club = clubAccounts.find((c) => c.id === e.target.value);
+                  setManualPayForm((p) => ({
+                    ...p,
+                    clubId: e.target.value,
+                    clubName: club ? club.clubName : '',
+                    targetName: club ? club.clubName : p.targetName,
+                  }));
+                }}
                 className="saas-input w-full px-3 py-2"
-              />
+              >
+                <option value="">-- Nhập tay bên dưới --</option>
+                {clubAccounts.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.clubName}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
           <div>
-            <label className="block font-semibold text-[#334155] mb-1">Tên HLV / CLB nộp phí *</label>
+            <label className="block font-semibold text-[#334155] mb-1">Tên CLB nộp phí *</label>
             <input
               type="text"
               required
               value={manualPayForm.targetName}
               onChange={(e) => setManualPayForm((p) => ({ ...p, targetName: e.target.value }))}
-              placeholder="HLV Trần Minh Tuấn"
+              placeholder="CLB Karate..."
               className="saas-input w-full px-3 py-2"
             />
           </div>
